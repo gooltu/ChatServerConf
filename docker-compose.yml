@@ -9,12 +9,17 @@ services:
       NODE_TYPE: sname
       JOIN_CLUSTER: "false"
       PRINT_CONFIG_FILES_ON_START: "false"
+    # Client ports stay on all interfaces so a physical phone on the LAN can
+    # connect. Everything else is bound to 127.0.0.1: the admin GraphQL API
+    # (5551) uses a dev password that's committed to this repo, and epmd/s2s
+    # have no reason to be reachable from other machines.
     ports:
-      - "5222:5222"   # c2s (client XMPP)
-      - "5269:5269"   # s2s (server-to-server federation)
-      - "5280:5280"   # HTTP (BOSH / WebSocket)
-      - "5285:5285"   # HTTPS (BOSH / WebSocket)
-      - "4369:4369"   # epmd
+      - "5222:5222"             # c2s (client XMPP)
+      - "5280:5280"             # HTTP (BOSH / WebSocket)
+      - "5285:5285"             # HTTPS (BOSH / WebSocket)
+      - "127.0.0.1:5551:5551"   # admin GraphQL (localhost only)
+      - "127.0.0.1:5269:5269"   # s2s (server-to-server federation)
+      - "127.0.0.1:4369:4369"   # epmd
     volumes:
       - ./conf:/member
       - mongooseim_data:/var/lib/mongooseim

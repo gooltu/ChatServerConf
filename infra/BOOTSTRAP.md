@@ -435,6 +435,27 @@ aws secretsmanager create-secret \
   --region ap-south-2
 ```
 
+## 7. Push + account deletion secrets
+
+Two values are shared by MongooseIM and the Node app:
+- `PUSH_PATH_SECRET` is the path segment the Node push route checks.
+- `MIM_ADMIN_USER` / `MIM_ADMIN_PASSWORD` are basic-auth credentials for MongooseIM's admin GraphQL API (`/api/graphql` on its own 5551 listener, reachable only from Node app instances, not through the ALB). Node uses them to run `account.removeUser` when it processes an account-deletion request.
+
+Generate them once and store the same values in both secrets. The MongooseIM role's policy already includes `mongooseim/app-secrets-*` (`infra/iam/roles.tf`); apply `infra/iam` before booting:
+
+```bash
+PUSH_SECRET=$(openssl rand -hex 24)
+MIM_ADMIN_PASSWORD=$(openssl rand -hex 24)
+
+aws secretsmanager create-secret --region ap-south-2 \
+  --name mongooseim/app-secrets \
+  --secret-string "{\"push_path_secret\":\"$PUSH_SECRET\",\"admin_user\":\"jcadmin\",\"admin_password\":\"$MIM_ADMIN_PASSWORD\"}"
+```
+
+Then add `PUSH_PATH_SECRET`, `MIM_ADMIN_USER=jcadmin` and `MIM_ADMIN_PASSWORD` (the same values) to the existing `serverprojectx/app-secrets` JSON. The Node user-data flattens it into `.env`. In the same JSON, fill the Firebase service-account fields (`project_id`, `private_key`, `client_email`) for project `jewel-chat-1984`. FCM push and App Check verification both need them.
+
+Use `aws secretsmanager put-secret-value` with the full merged JSON: it replaces the whole secret, so don't drop existing keys.
+
 ## After this
 
 `terraform init && terraform apply` in `infra/iam/` under `--profile

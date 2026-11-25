@@ -97,6 +97,36 @@ resource "aws_lb_listener" "https" {
 # call (userdata/mongooseim.sh.tpl) deliberately targets nodeapp_domain
 # by name rather than the ALB's raw DNS name, specifically so it matches
 # this rule explicitly instead of relying on default-action fallthrough.
+# Defense in depth: the admin GraphQL handler now lives on 5551, which the
+# ALB never targets, so nothing on 5280 answers /api/graphql anyway. This
+# makes sure that if the handler is ever put back on 5280 by mistake, it
+# still isn't reachable from the internet. Lower priority number = evaluated
+# before the host forward rule below.
+resource "aws_lb_listener_rule" "block_admin_api" {
+  listener_arn = aws_lb_listener.https.arn
+  priority     = 50
+
+  action {
+    type = "fixed-response"
+    fixed_response {
+      status_code  = "404"
+      content_type = "text/plain"
+      message_body = "Not Found"
+    }
+  }
+
+  condition {
+    host_header {
+      values = [var.mongooseim_domain]
+    }
+  }
+  condition {
+    path_pattern {
+      values = ["/api/*"]
+    }
+  }
+}
+
 resource "aws_lb_listener_rule" "mongooseim" {
   listener_arn = aws_lb_listener.https.arn
   priority     = 100

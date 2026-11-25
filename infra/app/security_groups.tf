@@ -36,6 +36,18 @@ resource "aws_security_group" "mongooseim" {
     security_groups = [aws_security_group.alb.id]
   }
 
+  # Admin GraphQL (account.removeUser), deliberately on its own listener so
+  # the ALB never routes to it. Only the Node app calls it, directly by this
+  # instance's private IP (found via ec2:DescribeInstances). Scoped to
+  # mim-admin-client-sg (below), which only Node app instances carry.
+  ingress {
+    description     = "admin GraphQL from Node app"
+    from_port       = 5551
+    to_port         = 5551
+    protocol        = "tcp"
+    security_groups = [aws_security_group.mim_admin_client.id]
+  }
+
   # Erlang distribution (epmd + the dynamic distribution port range) between
   # MongooseIM nodes themselves — required for Mnesia clustering (plan §5).
   # `self = true` scopes this to traffic between members of this same SG,
@@ -63,6 +75,20 @@ resource "aws_security_group" "mongooseim" {
   }
 
   tags = { Name = "mongooseim-sg" }
+}
+
+# Marker SG with no rules of its own, attached only to Node app instances
+# (asg_nodeapp.tf) so mongooseim-sg can allow port 5551 from "the Node app".
+# Pointing mongooseim-sg straight at nodeapp-sg would be a reference cycle,
+# because nodeapp-sg already references mongooseim-sg. Breaking it this way
+# avoids converting either SG's inline rules to standalone rule resources,
+# which would briefly remove live rules during apply.
+resource "aws_security_group" "mim_admin_client" {
+  name        = "mim-admin-client-sg"
+  description = "Membership grants access to MongooseIM admin GraphQL (5551)"
+  vpc_id      = aws_vpc.main.id
+
+  tags = { Name = "mim-admin-client-sg" }
 }
 
 resource "aws_security_group" "nodeapp" {

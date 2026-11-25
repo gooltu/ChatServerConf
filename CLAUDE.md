@@ -401,7 +401,8 @@ API). `Strophe.Connection` accepts a second `options` arg, notably
   <device_id>` and appends it to the pool's `path_prefix` — so to hit the
   nodeapp's `/mongooseim/pushnotification/v3/notification/:deviceid` route,
   the pool's `path_prefix` must be `"/mongooseim/pushnotification/"` (not
-  `"/mongooseim/"` like the auth pool) and `api_version = "v3"`:
+  `"/mongooseim/"` like the auth pool) and `api_version = "v3"`. **Since updated:** the prefix
+  now carries a shared-secret segment; see "Push path secret + admin GraphQL" below:
   ```toml
   [outgoing_pools.http.mongoose_push]
     scope = "global"
@@ -428,6 +429,92 @@ API). `Strophe.Connection` accepts a second `options` arg, notably
   returns 500 (route exists, errors on an empty/synthetic payload), not 404 —
   i.e. the nodeapp is actually listening at the exact path MongooseIM will
   call.
+
+## Push path secret + admin GraphQL (added for Play release)
+
+- **Path secret on `mongoose_push`:** the pool's `path_prefix` is now `/mongooseim/pushnotification/<PUSH_PATH_SECRET>/`. ServerProjextX's push route is `/mongooseim/pushnotification/:pushSecret/v3/notification/:deviceid` and returns 404 when the secret doesn't match, because that route is publicly reachable through the ALB.
+  - Dev value: `dev-push-secret`, which is ServerProjextX's non-production default.
+  - Prod value: `mongooseim/app-secrets.push_path_secret`, rendered by `infra/app/userdata/mongooseim.sh.tpl`. It must equal `PUSH_PATH_SECRET` in `serverprojectx/app-secrets`. See `infra/BOOTSTRAP.md` §7.
+- **Admin GraphQL on its own 5551 listener** (moved off 5280 on 2026-11-25): `mongoose_graphql_handler`, `schema_endpoint = "admin"`, path `/api/graphql`, basic auth.
+  - Dev credentials: `admin` / `dev-admin-password`. `docker-compose.yml` publishes 5551 (plus epmd and s2s) on `127.0.0.1` only. The client ports 5222/5280/5285 stay on all interfaces so a physical phone on the LAN can still connect. Before this change the admin API sat on LAN-reachable 5280 with a password that's committed to the repo.
+  - Prod credentials: `mongooseim/app-secrets.admin_user/admin_password`.
+  - Prod reachability: **not behind the ALB.** `mongooseim-sg` allows 5551 only from `mim-admin-client-sg`, a marker SG with no rules that only Node app instances carry. It exists because pointing `mongooseim-sg` straight at `nodeapp-sg` is a Terraform reference cycle, since `nodeapp-sg` already references `mongooseim-sg`. The ALB also has a `block_admin_api` rule (404 for `/api/*` on the chat host) as a backstop in case the handler ever ends up on 5280 again.
+  - How ServerProjextX finds it: `utils/mongooseAdmin.js` calls `ec2:DescribeInstances` (tag `aws:autoscaling:groupName = mongooseim-asg`, state `running`) using **explicit instance-role credentials**, because `.env` may hold static S3-uploader keys that the SDK's default chain would pick first. It then POSTs to `http://<private-ip>:5551/api/graphql` and moves to the next IP only on a connection failure, never after a node has answered. `MIM_ADMIN_URL` overrides the lookup. The `nodeapp-runtime-role` grant lives in `infra/iam/roles.tf` (`MongooseImDiscovery`), and `AppRuntimeBoundary` already allowed it.
+  - The generated prod `/opt/mongooseim/conf/` (admin password, RDS credentials, Erlang cookie in `vm.args`) is now `700`/`600` root-only. The container runs as root, so it can still read it.
+  - Verified in dev (2026-11-25): 5551 returns `RUNNING` with good credentials and 401 with bad ones, 5280 `/api/graphql` returns 404, and 5551 is unreachable from the LAN IP. Also tested the discovery path in ServerProjextX with a stubbed EC2 response (dead first IP, then fail-over). **Prod not applied yet** at time of writing.
+- **What uses it:** ServerProjextX's `utils/mongooseAdmin.js` runs `account.removeUser` when processing an account-deletion request.
+  - With `auth.http`, MongooseIM first calls the backend's `remove_user` (now implemented, returns 204 while the `jcusers` row exists), then runs its `remove_user` hook. That clears MAM, the roster, MUC Light membership, vCard and the `event_pusher_push_subscription` rows.
+  - Verified live (2026-11-25): the handler loads, bad credentials get a 401, and an unknown user returns a `not_allowed` error. MongooseIM uses that same error for "remove_user refused", so ServerProjextX treats any error as an abort.
+- **Client side:** the app now sends XEP-0357 `<enable>` on every connect (`jewelchatfrontend/src/chatserver/push.ts`, FCM token as `device_id`, `service=fcm`). It also disconnects XMPP when backgrounded, so messages take the offline/push path instead of going to a lingering session.
+
+## OMEMO (XEP-0384) via PEP — mod_pubsub + mod_caps + CETS
+
+- OMEMO encryption runs entirely on the client. The server only has to
+  provide PEP (XEP-0163), where each client publishes its device list
+  (`eu.siacs.conversations.axolotl.devicelist`, or `urn:xmpp:omemo:2:devices`
+  for OMEMO 2) and key bundles on its own bare JID. Clients usually send
+  `publish-options` with `pubsub#access_model=open`. There is no "OMEMO
+  module" to enable.
+- Config applied (dev, `conf/mongooseim.toml`), added 2026-11-25:
+  ```toml
+  [internal_databases.cets]        # mod_caps' only backend; discovery = rdbms (discovery_nodes table)
+
+  [modules.mod_pubsub]
+    backend = "rdbms"              # pubsub_* tables already in db/mysql-schema.sql
+    host = "pubsub-svc.@HOST@"     # NOT the default pubsub.@HOST@, see below
+    plugins = ["flat", "pep"]
+    last_item_cache = "rdbms"
+
+  [modules.mod_caps]
+    backend = "cets"
+  ```
+- **Gotcha (crash-looped the boot):** the `pep` plugin pulls in `mod_caps` as
+  a hard dependency (`mod_pubsub:deps/2`). If you leave `mod_caps` to that
+  auto-dep, it boots with the `mnesia` backend, which doesn't exist in 6.6.
+  The result is `module_start_failed reason=undef
+  mod_caps_backend_mnesia:init/1` followed by `mim_initialization_aborted`.
+  Fix: declare `[modules.mod_caps] backend = "cets"` explicitly. `cets` in
+  turn requires `[internal_databases.cets]`, or config validation fails with
+  `backend_requires_internal_database`.
+- `mod_pubsub.host` is moved off its default `pubsub.@HOST@` because that
+  subdomain is already listed in `mod_event_pusher.push`'s
+  `virtual_pubsub_hosts`. OMEMO never uses the generic service host anyway,
+  since PEP nodes live on the user's JID.
+- Verified (2026-11-25):
+  - The node boots `RUNNING` with no critical logs, and `mongooseimctl server
+    hostTypes` lists `mod_pubsub` and `mod_caps`. Stream features now
+    advertise caps (`<c hash='sha-1' …/>`).
+  - Raw-WebSocket check with two real accounts: disco#info on your own bare
+    JID shows the `pubsub/pep` identity and the `pubsub#publish-options`
+    feature. A devicelist publish with `access_model=open` returns `result`,
+    and a second user can fetch it.
+  - End to end in apps: the expo-libsignal example app (Strophe.js + OMEMO
+    panel, sibling repo `../expo-libsignal/example/omemo/`) ran on the iOS
+    simulator and the Android emulator. Each app published its bundle and
+    device list. A message went iOS → Android as a PreKeySignalMessage, the
+    reply went Android → iOS as a SignalMessage, and both decrypted.
+- **Gotcha for raw-WebSocket test scripts:** after `<bind/>`, this server
+  silently drops every stanza (ping, disco, publish) until the client sends
+  the legacy `<iq type='set'><session xmlns='urn:ietf:params:xml:ns:xmpp-session'/></iq>`.
+  The DEBUG log calls this `packet_before_session_established_sent`. Strophe
+  does this automatically, so it only bites hand-written harnesses.
+- **Test accounts:** the saved `2@`/`3@` tokens went stale because every
+  `/verifyCode` sign-in rotates `jcusers.scode`. For fresh working tokens, run
+  the jewelchatfrontend e2e sign-in flow (reserved numbers in
+  `../jewelchatfrontend/e2e/.env.local`, OTP `888888`) against
+  `http://localhost:3000`: `/registerPhoneNumber` → `/verifyCode` gives a
+  `refreshToken`, which is the XMPP password. Used 2026-11-25 for
+  `4@jewelchat.net` (device phone) and `5@jewelchat.net` (bot `alice`). Doing
+  this invalidates whatever tokens the e2e bot or the app held for those
+  numbers.
+- PEP bundle nodes are never deleted. Each client run publishes
+  `…bundles:<newDeviceId>` and replaces the device list, so the old bundle
+  nodes stay behind as orphans in `pubsub_nodes`. That's harmless (nobody
+  fetches IDs that aren't in the list) but it accumulates.
+- **Prod (`infra/app/userdata/mongooseim.sh.tpl`) does NOT have this yet.**
+  Adding it there also means adding `[internal_databases.cets]`. Its
+  `discovery_nodes` table must exist in RDS, and it coexists with the Mnesia
+  `join_cluster` flow. Check both before applying.
 
 ## Offline messages bounce unless *something* handles `offline_message`
 

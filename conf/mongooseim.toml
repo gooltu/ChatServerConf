@@ -26,6 +26,24 @@
     timeout = 600_000
 
 [[listen.http]]
+  port = 5551
+  transport.num_acceptors = 5
+  transport.max_connections = 100
+
+  # Admin GraphQL API, used by ServerProjextX's utils/mongooseAdmin.js to run
+  # account.removeUser when processing an account-deletion request (MAM, roster,
+  # MUC Light, vCard and push-subscription cleanup). On its own listener, never
+  # the client-facing 5280 one: docker-compose.yml publishes 5551 on 127.0.0.1
+  # only, and in prod it's reachable only from nodeapp-sg (not through the ALB).
+  # Dev credentials match ServerProjextX's utils/config.js dev defaults.
+  [[listen.http.handlers.mongoose_graphql_handler]]
+    host = "_"
+    path = "/api/graphql"
+    schema_endpoint = "admin"
+    username = "admin"
+    password = "dev-admin-password"
+
+[[listen.http]]
   port = 5285
   transport.num_acceptors = 10
   transport.max_connections = 1024
@@ -85,6 +103,12 @@
 
 [internal_databases.mnesia]
 
+# CETS is required by mod_caps (its only backend), which mod_pubsub's "pep"
+# plugin hard-depends on — see the OMEMO block under [modules]. Node
+# discovery uses the rdbms default (discovery_nodes table, already in
+# db/mysql-schema.sql), so no extra wiring.
+[internal_databases.cets]
+
 # Backend database for MongooseIM (accounts/MAM/etc. can be pointed at this
 # pool once you enable the relevant rdbms-backed modules).
 # The container reaches the host's `mysql-db` container through its published
@@ -120,7 +144,7 @@
 # module appends "<api_version>/notification/<device_id>" to whatever prefix
 # is set here, so "/mongooseim/pushnotification/" + "v3/notification/<id>"
 # gives the full "/mongooseim/pushnotification/v3/notification/:deviceid"
-# endpoint. This pool name ("mongoose_push") is distinct from the generic
+# endpoint (plus the shared-secret segment, see path_prefix). This pool name ("mongoose_push") is distinct from the generic
 # (non-HTTP) wpool the module starts internally under the fixed name
 # "mongoosepush_service" — don't confuse the two.
 [outgoing_pools.http.mongoose_push]
@@ -129,7 +153,10 @@
 
   [outgoing_pools.http.mongoose_push.connection]
     host = "http://host.docker.internal:3000"
-    path_prefix = "/mongooseim/pushnotification/"
+    # "dev-push-secret" is a shared-secret path segment: the nodeapp route is
+    # /mongooseim/pushnotification/:pushSecret/v3/notification/:deviceid and 404s
+    # on a mismatch (ServerProjextX PUSH_PATH_SECRET; this value is its dev default).
+    path_prefix = "/mongooseim/pushnotification/dev-push-secret/"
     request_timeout = 2000
 
 [services.service_bosh]
@@ -196,6 +223,32 @@
   host = "vjud.@HOST@"
 
 [modules.mod_carboncopy]
+
+# OMEMO (XEP-0384) — end-to-end encryption is entirely client-side; the
+# server's only job is PEP (XEP-0163), where each client publishes its
+# device list (eu.siacs.conversations.axolotl.devicelist / urn:xmpp:omemo:2:devices)
+# and key bundles (...axolotl.bundles:<device-id> / urn:xmpp:omemo:2:bundles)
+# on its own bare JID, usually with publish-options access_model=open.
+# The "pep" plugin pulls in mod_caps automatically (hard dep), which in turn
+# needs [internal_databases.cets] above. backend = "rdbms" matches the
+# pubsub_* tables already in db/mysql-schema.sql.
+# host is deliberately NOT the default "pubsub.@HOST@": that subdomain is
+# already claimed as a *virtual* pubsub host by mod_event_pusher.push below,
+# and a real pubsub service there would blur the two. OMEMO never uses this
+# generic service host anyway — PEP nodes live on the user's own JID.
+[modules.mod_pubsub]
+  backend = "rdbms"
+  host = "pubsub-svc.@HOST@"
+  plugins = ["flat", "pep"]
+  last_item_cache = "rdbms"
+
+# Must be declared explicitly even though mod_pubsub's "pep" plugin pulls it
+# in as a hard dep: the auto-added dep carries no options and boots with
+# backend mnesia, which doesn't exist in 6.6 (crash: undef
+# mod_caps_backend_mnesia:init/1, mim_initialization_aborted). cets is its
+# only real backend.
+[modules.mod_caps]
+  backend = "cets"
 
 # Signing keys for mod_auth_token. "token_secret" is the fixed key name
 # mod_auth_token looks up for both access and refresh tokens. "ram" keys are

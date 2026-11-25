@@ -77,11 +77,12 @@ variable "rds_instance_class" {
   default = "db.t3.micro"
 }
 
-# Fixed at 2 for now (no autoscaling policy yet) — adjust manually as real
-# load data comes in, per plan §5.
+# Fixed at 1 for now (no autoscaling policy yet; lowered from 2 to save cost
+# at current traffic) — adjust manually as real load data comes in, per
+# plan §5. With 1, the API is briefly down whenever its instance is replaced.
 variable "nodeapp_desired_capacity" {
   type    = number
-  default = 2
+  default = 1
 }
 
 # Room to grow without redesigning the clustering mechanism (plan §5) —

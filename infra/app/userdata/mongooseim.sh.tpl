@@ -22,8 +22,22 @@ DB_USER=$(echo "$DB_CREDS_JSON" | jq -r .username)
 DB_PASS=$(echo "$DB_CREDS_JSON" | jq -r .password)
 ERLANG_COOKIE=$(aws secretsmanager get-secret-value --region ${region} \
   --secret-id mongooseim/erlang-cookie --query SecretString --output text)
+# {"push_path_secret","admin_user","admin_password"} — the same values must also
+# be in serverprojectx/app-secrets as PUSH_PATH_SECRET / MIM_ADMIN_USER /
+# MIM_ADMIN_PASSWORD (see BOOTSTRAP.md "Push + account deletion secrets").
+APP_SECRETS_JSON=$(aws secretsmanager get-secret-value --region ${region} \
+  --secret-id mongooseim/app-secrets --query SecretString --output text)
+PUSH_PATH_SECRET=$(echo "$APP_SECRETS_JSON" | jq -r .push_path_secret)
+MIM_ADMIN_USER=$(echo "$APP_SECRETS_JSON" | jq -r .admin_user)
+MIM_ADMIN_PASSWORD=$(echo "$APP_SECRETS_JSON" | jq -r .admin_password)
 
-mkdir -p /opt/mongooseim/conf
+# conf/ holds the admin password, RDS credentials and the Erlang cookie
+# (vm.args), so only root may read it. The container runs as root and reads
+# it through the /member bind mount, so this costs nothing. umask goes back to
+# the default once the secret-bearing files are written.
+mkdir -p -m 700 /opt/mongooseim/conf
+chmod 700 /opt/mongooseim/conf
+umask 077
 
 # Same shape as the dev conf/mongooseim.toml (see CLAUDE.md) — only the
 # values that differ in production are templated here: RDS endpoint/creds,
@@ -45,6 +59,21 @@ cat > /opt/mongooseim/conf/mongooseim.toml <<EOF
     host = "_"
     path = "/ws-xmpp"
     timeout = 600_000
+
+# Admin GraphQL (account.removeUser for account deletion), on its own port so
+# the ALB never routes to it. Only nodeapp-sg may reach 5551
+# (security_groups.tf); ServerProjextX finds this instance's private IP via
+# ec2:DescribeInstances. See the dev conf/mongooseim.toml comment.
+[[listen.http]]
+  port = 5551
+  transport.num_acceptors = 5
+  transport.max_connections = 100
+  [[listen.http.handlers.mongoose_graphql_handler]]
+    host = "_"
+    path = "/api/graphql"
+    schema_endpoint = "admin"
+    username = "$MIM_ADMIN_USER"
+    password = "$MIM_ADMIN_PASSWORD"
 
 [auth]
   methods = ["http"]
@@ -98,9 +127,10 @@ cat > /opt/mongooseim/conf/mongooseim.toml <<EOF
   [outgoing_pools.http.mongoose_push.connection]
     # Same nodeapp_domain/ALB pattern as outgoing_pools.http.auth above, just
     # a different path_prefix — see CLAUDE.md "mod_push_service_mongoosepush"
-    # for why this prefix has to be exactly "/mongooseim/pushnotification/".
+    # for why this prefix starts with "/mongooseim/pushnotification/"; the
+    # trailing segment is the shared secret the nodeapp route checks.
     host = "https://${nodeapp_domain}"
-    path_prefix = "/mongooseim/pushnotification/"
+    path_prefix = "/mongooseim/pushnotification/$PUSH_PATH_SECRET/"
     request_timeout = 2000
     # Same cacertfile requirement as outgoing_pools.http.auth above — every
     # https:// outgoing pool needs this, not just auth.
@@ -163,6 +193,8 @@ cat > /opt/mongooseim/conf/vm.args <<EOF
 -kernel inet_dist_listen_min 9100
 -kernel inet_dist_listen_max 9200
 EOF
+
+umask 022
 
 # /start.sh (inside the image) unconditionally runs a sed replacing the
 # vm.args -name line with "-NODE_TYPE NODE_NAME@NODE_HOST" built from these

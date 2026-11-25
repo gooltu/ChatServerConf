@@ -17,7 +17,7 @@ resource "aws_launch_template" "nodeapp" {
   # vpc_security_group_ids on the same launch template.
   network_interfaces {
     associate_public_ip_address = true
-    security_groups             = [aws_security_group.nodeapp.id]
+    security_groups             = [aws_security_group.nodeapp.id, aws_security_group.mim_admin_client.id]
   }
 
   user_data = base64encode(templatefile("${path.module}/userdata/nodeapp.sh.tpl", {
@@ -51,7 +51,9 @@ resource "aws_autoscaling_group" "nodeapp" {
 
   target_group_arns         = [aws_lb_target_group.nodeapp.arn]
   health_check_type         = "ELB"
-  health_check_grace_period = 90
+  # A fresh instance needs ~2 min (image pull + boot-time migrations) before
+  # it passes ELB checks; at 90 the ASG killed every replacement before then.
+  health_check_grace_period = 300
 
   tag {
     key                 = "Name"

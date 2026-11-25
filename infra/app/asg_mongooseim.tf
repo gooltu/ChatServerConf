@@ -2,9 +2,12 @@ data "aws_ami" "amazon_linux" {
   most_recent = true
   owners      = ["amazon"]
 
+  # "al2023-ami-2023.*", not "al2023-ami-*": the latter also matches the
+  # al2023-ami-minimal-* images, whose 2 GB root volume is too small to
+  # pull the nodeapp image ("no space left on device" during docker pull).
   filter {
     name   = "name"
-    values = ["al2023-ami-*-x86_64"]
+    values = ["al2023-ami-2023.*-x86_64"]
   }
 }
 

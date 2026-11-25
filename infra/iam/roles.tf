@@ -43,6 +43,7 @@ resource "aws_iam_role_policy" "mongooseim_runtime" {
         Resource = [
           "arn:aws:secretsmanager:${var.aws_region}:${var.account_id}:secret:mongooseim/db-credentials-*",
           "arn:aws:secretsmanager:${var.aws_region}:${var.account_id}:secret:mongooseim/erlang-cookie-*",
+          "arn:aws:secretsmanager:${var.aws_region}:${var.account_id}:secret:mongooseim/app-secrets-*",
         ]
       },
       {
@@ -136,6 +137,16 @@ resource "aws_iam_role_policy" "nodeapp_runtime" {
         Sid      = "EcrAuth"
         Effect   = "Allow"
         Action   = "ecr:GetAuthorizationToken"
+        Resource = "*"
+      },
+      {
+        # Read-only. ServerProjextX's utils/mongooseAdmin.js uses it to find a
+        # running mongooseim-asg instance's private IP, because the admin
+        # GraphQL API (port 5551) isn't behind the ALB. DescribeInstances has
+        # no resource-level restriction. Already allowed by AppRuntimeBoundary.
+        Sid      = "MongooseImDiscovery"
+        Effect   = "Allow"
+        Action   = "ec2:DescribeInstances"
         Resource = "*"
       },
     ]
