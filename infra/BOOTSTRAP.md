@@ -456,6 +456,39 @@ Then add `PUSH_PATH_SECRET`, `MIM_ADMIN_USER=jcadmin` and `MIM_ADMIN_PASSWORD` (
 
 Use `aws secretsmanager put-secret-value` with the full merged JSON: it replaces the whole secret, so don't drop existing keys.
 
+## 8. Uploads bucket retention (lifecycle rules)
+
+`jewelchat-uploads-prod` is created by hand, and neither Terraform user may
+change its lifecycle, so its rules live in `infra/s3/uploads-lifecycle.json`
+and are applied by root (or any user with `s3:PutLifecycleConfiguration`):
+
+```bash
+aws s3api put-bucket-lifecycle-configuration \
+  --bucket jewelchat-uploads-prod \
+  --lifecycle-configuration file://infra/s3/uploads-lifecycle.json
+```
+
+- `uploads/media/`: chat photos, videos and voice notes, deleted 7 days after upload.
+- `uploads/profiles/`: profile pictures, deleted 60 days after their last upload
+  (a re-upload overwrites the key, which restarts the count).
+
+This call replaces the bucket's whole lifecycle configuration (adding the
+rules in the S3 console instead leaves other rules alone). S3 runs the rules
+once a day and rounds up to the next midnight UTC, so objects can outlive
+them by a day or two.
+
+Chat media retention lives only in this rule: `/getDownloadUrl` signs without
+checking, and the app shows "expired" when the GET finds the object gone. To
+change it, edit the rule; no server or app change. Profile pictures are also
+checked against `PROFILE_PIC_RETENTION_DAYS` in ServerProjextX
+`controllers/uploads.js` (that endpoint already HEADs the object), so change
+both together.
+
+Objects from before the prefixes moved (directly under `uploads/<userId>/`)
+aren't covered by either rule. Old profile pictures still stop showing at
+60 days; old chat media stays downloadable until a one-off cleanup deletes
+it. Gift images (`uploads/gifts/`) are deliberately left out.
+
 ## After this
 
 `terraform init && terraform apply` in `infra/iam/` under `--profile
