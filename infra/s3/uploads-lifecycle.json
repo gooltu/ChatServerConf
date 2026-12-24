@@ -1,0 +1,19 @@
+{
+  "Rules": [
+    {
+      "ID": "chat-media-7-days",
+      "Status": "Enabled",
+      "Filter": { "Prefix": "uploads/media/" },
+      "Expiration": { "Days": 7 },
+      "NoncurrentVersionExpiration": { "NoncurrentDays": 1 },
+      "AbortIncompleteMultipartUpload": { "DaysAfterInitiation": 1 }
+    },
+    {
+      "ID": "profile-pics-60-days",
+      "Status": "Enabled",
+      "Filter": { "Prefix": "uploads/profiles/" },
+      "Expiration": { "Days": 60 },
+      "NoncurrentVersionExpiration": { "NoncurrentDays": 1 }
+    }
+  ]
+}
