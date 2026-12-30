@@ -469,6 +469,8 @@ aws s3api put-bucket-lifecycle-configuration \
 ```
 
 - `uploads/media/`: chat photos, videos and voice notes, deleted 7 days after upload.
+- `uploads/aidocs/`: Jewel AI documents (`<userId>/<docId>/page.html` and
+  `source.md`), deleted 7 days after they were written.
 - `uploads/profiles/`: profile pictures, deleted 60 days after their last upload
   (a re-upload overwrites the key, which restarts the count).
 
@@ -477,15 +479,17 @@ rules in the S3 console instead leaves other rules alone). S3 runs the rules
 once a day and rounds up to the next midnight UTC, so objects can outlive
 them by a day or two.
 
-Chat media retention lives only in this rule: `/getDownloadUrl` signs without
-checking, and the app shows "expired" when the GET finds the object gone. To
+Chat media and Jewel AI document retention live only in these rules:
+`/getDownloadUrl` and `/ai/documents/url` sign without checking, and the app
+shows "expired" (for a document, "no longer available") when the GET finds
+the object gone; a document already saved on the phone still opens. To
 change it, edit the rule; no server or app change. Profile pictures are also
 checked against `PROFILE_PIC_RETENTION_DAYS` in ServerProjextX
 `controllers/uploads.js` (that endpoint already HEADs the object), so change
 both together.
 
 Objects from before the prefixes moved (directly under `uploads/<userId>/`)
-aren't covered by either rule. Old profile pictures still stop showing at
+aren't covered by any rule. Old profile pictures still stop showing at
 60 days; old chat media stays downloadable until a one-off cleanup deletes
 it. Gift images (`uploads/gifts/`) are deliberately left out.
 
