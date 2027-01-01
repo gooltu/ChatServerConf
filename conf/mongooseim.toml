@@ -91,6 +91,11 @@
 
 [auth]
   methods = ["http"]
+  # Offer only PLAIN. SCRAM and DIGEST-MD5 need the backend's get_password,
+  # which ServerProjextX no longer has (it handed out the chat password,
+  # which is also the refresh token). The app already sends only PLAIN over
+  # wss; this makes a ws:// dev client negotiate PLAIN too.
+  sasl_mechanisms = ["plain"]
 
   [auth.http]
 

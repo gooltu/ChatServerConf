@@ -77,6 +77,9 @@ cat > /opt/mongooseim/conf/mongooseim.toml <<EOF
 
 [auth]
   methods = ["http"]
+  # Offer only PLAIN: SCRAM needs the backend's get_password, which
+  # ServerProjextX removed (see conf/mongooseim.toml).
+  sasl_mechanisms = ["plain"]
   [auth.http]
   [auth.password]
     format = "plain"
