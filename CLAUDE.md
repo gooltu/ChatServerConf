@@ -59,10 +59,13 @@ configuring it so we don't have to re-derive it next time.
   `path_prefix = "/mongooseim/"` — same host-bridging pattern as MySQL,
   since `serverprojectx` publishes port 3000 on the host.
 - Contract your HTTP backend must implement under that prefix:
-  `check_password`, `user_exists`, `get_password`, `register`,
-  `set_password`, `remove_user` (GET with query string / POST with
-  url-encoded body: `user`, `server`, `pass`). **Every response must include
-  a `Content-Length` header** or MongooseIM treats the auth call as failed.
+  `check_password`, `user_exists`, `register`, `set_password`,
+  `remove_user` (GET with query string / POST with url-encoded body:
+  `user`, `server`, `pass`). ServerProjextX implements `check_password`,
+  `user_exists` and `remove_user`. It deliberately has no `get_password`,
+  because that returned the chat password, which is also the refresh
+  token. **Every response must include a `Content-Length` header** or
+  MongooseIM treats the auth call as failed.
 - **Gotcha (cost real debugging time):** MongooseIM defaults
   `[auth.password] format` to `"scram"`. With SCRAM enabled, PLAIN-mechanism
   password checks never call your `check_password` endpoint at all — they
@@ -81,11 +84,13 @@ configuring it so we don't have to re-derive it next time.
   (`general.hosts`), taken from the JID's domain part — not the WebSocket
   host/port. Changing `hosts` (see below) changes what your backend
   receives as `server`, and the backend needs to know about any new domain.
-- SASL mechanism: MongooseIM advertises SCRAM-SHA-* and PLAIN by default;
-  Strophe.js picks the strongest (SCRAM) unless told otherwise. Since this
-  backend only supports plaintext, the `xmpp/` test client restricts SASL
-  explicitly: `new Strophe.Connection(service, { mechanisms:
-  [Strophe.SASLPlain] })`.
+- SASL mechanism: MongooseIM advertises SCRAM-SHA-* and PLAIN by default,
+  and Strophe.js picks the strongest (SCRAM) unless told otherwise. SCRAM
+  needs `get_password`, which the backend doesn't have, so both configs set
+  `[auth] sasl_mechanisms = ["plain"]` and only PLAIN is advertised. Any
+  client, including one over `ws://` with Strophe's defaults, then
+  negotiates PLAIN. The `xmpp/` test client also restricts SASL explicitly:
+  `new Strophe.Connection(service, { mechanisms: [Strophe.SASLPlain] })`.
 
 ## Domain / `general.hosts`
 
